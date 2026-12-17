@@ -158,8 +158,8 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
         bytes,
         count: paths.length,
         risk: 'caution',
-        defaultSelected: true,
-        strategy: 'trash',
+        defaultSelected: false,
+        strategy: 'info',
         meta: { bundle, ageHours: Math.round((now - Math.min(...clones.map((c) => c.mtimeMs))) / HOUR) },
       }),
     );

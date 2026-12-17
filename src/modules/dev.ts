@@ -20,6 +20,9 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
   const local = process.env.LOCALAPPDATA || path.join(h, 'AppData', 'Local');
 
   const dirs: Array<[string, string, string, 'safe' | 'caution']> = [
+    [path.join(h, '.local', 'share', 'NuGet', 'http-cache'), 'NuGet', 'NuGet HTTP cache', 'safe'],
+    [path.join(local, 'NuGet', 'v3-cache'), 'NuGet', 'NuGet HTTP cache (Windows)', 'safe'],
+    [path.join(h, '.nuget', 'packages'), 'NuGet', 'NuGet packages', 'caution'],
     [path.join(h, '.npm', '_cacache'), '包管理器缓存', 'npm 缓存 (_cacache)', 'safe'],
     [path.join(h, '.npm', '_logs'), '包管理器缓存', 'npm 日志', 'safe'],
     [path.join(h, '.pnpm-store'), '包管理器缓存', 'pnpm store', 'safe'],
@@ -67,7 +70,8 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
     try {
       const bytes = (await dirSize(p)).bytes;
       if (bytes <= 0) continue;
-      items.push(mkItem({ module: 'dev-caches', category, label, path: p, bytes, risk, defaultSelected: risk === 'safe', strategy: 'quarantine' }));
+      const review = risk !== 'safe' || /(?:poetry|sbt|conda|cargo|gradle|pnpm|uv)/i.test(label);
+      items.push(mkItem({ module: 'dev-caches', category, label, path: p, bytes, risk: review ? 'caution' : risk, defaultSelected: !review, strategy: 'quarantine' }));
     } catch (e) {
       errors.push(`${p}: ${String(e)}`);
     }
@@ -90,7 +94,7 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
 
   // Per-project build folders.
   try {
-    const markers = ['node_modules', '__pycache__', '.venv', 'venv', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.ipynb_checkpoints', 'target'];
+    const markers = ['node_modules', '__pycache__', '.venv', 'venv', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.ipynb_checkpoints'];
     const found = findMarkerDirsSync(ctx.opts.roots[0] || ctx.home, markers, 3);
     const byMarker = new Map<string, string[]>();
     for (const f of found) {
@@ -111,7 +115,7 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
           kind: 'group',
           bytes: s.bytes,
           count: paths.length,
-          risk: marker === 'target' || marker === '.venv' || marker === 'venv' ? 'caution' : 'safe',
+          risk: ['node_modules', '.venv', 'venv', '.ipynb_checkpoints'].includes(marker) ? 'caution' : 'safe',
           defaultSelected: false,
           strategy: 'quarantine',
           meta: { marker, sample: paths.slice(0, 10) },

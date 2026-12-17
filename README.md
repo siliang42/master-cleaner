@@ -9,9 +9,9 @@
 
 <p align="center">
   <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.3-green.svg">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.2.0-green.svg">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555.svg">
-  <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg">
+  <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D18.15-brightgreen.svg">
 </p>
 
 <p align="center">
@@ -22,7 +22,17 @@
 
 Master Cleaner is a **local-first** disk cleanup tool for developers and AI-era workflows. It ships a command-line interface (`mc`), a local web dashboard, and a desktop client — all sharing one engine. Cleaning is **restorable by default**: files are moved into a safe vault rather than deleted, and only safely rebuildable items are pre-selected.
 
-## Screenshots
+## 1.2 workspace and verified archives
+
+Filter by recommendation, review, archive or selection, or search by name, category or path. **Only visible recommendations** replaces the entire selection and returns to vault mode. Only module defaults marked safe, non-overlapping and vault-compatible are preselected. Commands are skipped in recoverable modes. The vault and trash generally do not free space until emptied.
+
+Choose **Scan large files only → Archive → Archive**. The latest scan offers single-file gzip for IMG, ISO, TAR, LOG, CSV, JSONL and SQL files (default: largest 40 files from 100 MiB). A `.gz` sibling is created locally. Keeping the original is the default and uses additional space. Quick and scheduled cleaning never archive files.
+
+Only on macOS, explicitly opt into replacing an IMG, ISO or TAR file. The app checks open files, mounts, source identity, complete decompression, byte equality, SHA-256 and allocated size. Uncertainty, existing outputs or no savings block replacement. Within a Git repository only ignored files can be replaced. Close writers first. Replacement bypasses the vault; gzip preserves content, not permissions, tags, extended attributes or sparse layout. Extract into an empty folder before use, allowing space for the full logical size. Shared blocks and background activity can affect actual free-space changes.
+
+**Developer review.** The project scanner lists individual Git-ignored .NET outputs in compiler manifests and Java / Rust intermediates with matching file headers, grouped by project. Only files older than 24 hours are considered. They are never preselected. macOS rechecks the group and open files before cleaning; other platforms report only. Signing clones are report-only because shared blocks distort savings.
+
+## Screenshots (earlier version)
 
 **Dashboard & scan results**
 
@@ -86,7 +96,7 @@ npm run build
 node dist/cli.js --help
 ```
 
-Requirements: **Node.js >= 18**. Runtime has no third-party npm dependencies.
+Requirements: **Node.js >= 18.15** (verified archiving uses `fs.promises.statfs`). Runtime has no third-party npm dependencies.
 
 Prebuilt installers are published on the [Releases](https://github.com/siliang42/master-cleaner/releases) page (macOS `.dmg`/`.zip`, Windows `Setup.exe`).
 

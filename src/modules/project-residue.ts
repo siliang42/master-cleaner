@@ -1,6 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 import { mkItem, sumSizes } from './helpers';
+import { compilerItems } from './compiler';
 import { dirSize, formatBytes } from '../core/util';
 import type { CleanerModule, Ctx, ModuleResult, CandidateItem } from '../core/types';
 
@@ -316,6 +317,7 @@ async function scan(ctx: Ctx): Promise<ModuleResult> {
   for (const proj of projects) {
     try {
       scanProject(proj, out, now);
+      items.push(...await compilerItems(proj, now));
     } catch (e) {
       errors.push(`${proj}: ${String(e)}`);
     }

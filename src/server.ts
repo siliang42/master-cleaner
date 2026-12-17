@@ -1,4 +1,5 @@
 import http from 'http';
+import { archiveFile, ArchiveError } from './core/archive';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -17,6 +18,7 @@ import { getLocale, localize, normalizeLocale, setLocale, t } from './i18n';
 const WEB_DIR = path.join(__dirname, '..', 'web');
 let lastReport: ScanReport | null = null;
 let scanning = false;
+let writing = false;
 
 interface ScanSubscriber {
   send: (event: string, data: unknown) => void;
@@ -79,17 +81,16 @@ function json(res: http.ServerResponse, code: number, body: unknown): void {
 }
 
 async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve) => {
-    let buf = '';
-    req.on('data', (c) => (buf += c));
-    req.on('end', () => {
-      try {
-        resolve(buf ? JSON.parse(buf) : {});
-      } catch {
-        resolve({});
-      }
-    });
-  });
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 1024 * 1024) throw new Error('request-too-large');
+    chunks.push(chunk);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid-body');
+  return body;
 }
 
 async function statePayload() {
@@ -146,6 +147,9 @@ async function statePayload() {
 
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
   const p = url.pathname;
+  if (writing && (req.method !== 'GET' || p.startsWith('/api/scan'))) {
+    json(res, 409, { error: 'busy' }); return true;
+  }
   const langParam = url.searchParams.get('lang');
   if (langParam) setLocale(normalizeLocale(langParam));
   if (p === '/api/legal' && req.method === 'GET') {
@@ -219,9 +223,35 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return true;
   }
   if (p === '/api/scan' && req.method === 'GET') {
-    const report = await runScan({ opts: { includeInfo: true } });
-    lastReport = report;
-    json(res, 200, localizeReport(report));
+    if (scanning) { json(res, 409, { error: 'busy' }); return true; }
+    scanning = true;
+    try {
+      lastReport = await runScan({ opts: { includeInfo: true } });
+      json(res, 200, localizeReport(lastReport));
+    } finally { scanning = false; closeScanSubscribers(); }
+    return true;
+  }
+  if (p === '/api/archive' && req.method === 'POST') {
+    const host = req.headers.host;
+    if (!host || !/^(localhost|127\.0\.0\.1):\d+$/.test(host) || req.headers.origin !== `http://${host}` ||
+        req.headers['content-type'] !== 'application/json') {
+      json(res, 403, { error: 'local-only' }); return true;
+    }
+    const body = await readBody(req);
+    const mode = body?.mode;
+    const item = lastReport?.modules.flatMap(m => m.items).find(i => i.id === body?.id && i.module === 'large-files');
+    if (writing || scanning || !item || body.scan !== lastReport?.finishedAt ||
+        !(mode === 'copy' || (mode === 'replace' && body.confirm === 'replace-verified'))) {
+      json(res, 409, { error: 'changed' }); return true;
+    }
+    writing = true;
+    try {
+      const result = await archiveFile(item, mode === 'replace');
+      lastReport = null;
+      json(res, 200, result);
+    } catch (e) {
+      json(res, 409, { error: e instanceof ArchiveError ? e.message : 'archive-failed' });
+    } finally { writing = false; }
     return true;
   }
   if (p === '/api/clean' && req.method === 'POST') {
@@ -229,10 +259,21 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     const ids = new Set<string>((body.ids as string[]) || []);
     const mode = (body.mode as 'quarantine' | 'trash' | 'delete') || 'quarantine';
     const dryRun = !!body.dryRun;
-    const source = (body.items as CandidateItem[]) || (lastReport ? lastReport.modules.flatMap((m) => m.items) : []);
+    const source = lastReport?.modules.flatMap(m => m.items) ?? [];
+    if (writing || scanning || body.scan !== lastReport?.finishedAt || !source.length || !['quarantine', 'trash', 'delete'].includes(mode)) {
+      json(res, 409, { error: 'rescan' }); return true;
+    }
     const items = source.filter((i) => ids.has(i.id));
-    const { record, skipped } = await runClean(items, { mode, dryRun });
-    json(res, 200, { record, skipped, recordHuman: { bytes: formatBytes(record.bytes) } });
+    if (!ids.size || items.length !== ids.size || body.items ||
+        (mode === 'delete' && !dryRun && body.confirm !== 'delete-selected')) {
+      json(res, 400, { error: 'selection-required' }); return true;
+    }
+    writing = true;
+    try {
+      const { record, skipped } = await runClean(items, { mode, dryRun });
+      if (!dryRun) lastReport = null;
+      json(res, 200, { record, skipped, recordHuman: { bytes: formatBytes(record.bytes) } });
+    } finally { writing = false; }
     return true;
   }
   if (p === '/api/schedules' && req.method === 'GET') {
@@ -241,6 +282,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
   if (p === '/api/schedules' && req.method === 'POST') {
     const body = await readBody(req);
+    const allowed = new Set(allModules().filter(m => m.platforms.includes(process.platform)).map(m => m.id));
+    if (!Array.isArray(body.moduleIds) || !body.moduleIds.length || body.moduleIds.some(id => !allowed.has(id)) ||
+        !['quarantine', 'trash', 'delete'].includes(String(body.mode))) {
+      json(res, 400, { error: 'invalid-schedule' }); return true;
+    }
     const store = new ScheduleStore();
     const id = `sched-${Date.now().toString(36)}`;
     try {
@@ -298,7 +344,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     scanning = true;
     try {
       const report = await runScan({ opts: { includeInfo: false } });
-      lastReport = report;
+      lastReport = null;
       const items = report.modules.flatMap((m) => m.items).filter((i) => i.defaultSelected && i.strategy !== 'info');
       const { record, skipped } = await runClean(items, { mode: 'quarantine', dryRun: false });
       json(res, 200, { ok: true, count: items.length, removed: record.removed, bytes: record.bytes, bytesHuman: formatBytes(record.bytes), skipped: skipped.length });
@@ -320,7 +366,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 async function serveStatic(res: http.ServerResponse, urlPath: string): Promise<void> {
   const rel = urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath.replace(/^\/+/, ''));
   const full = path.join(WEB_DIR, rel);
-  if (!full.startsWith(WEB_DIR)) {
+  if (!full.startsWith(WEB_DIR + path.sep)) {
     res.writeHead(403);
     res.end('forbidden');
     return;
@@ -338,14 +384,25 @@ async function serveStatic(res: http.ServerResponse, urlPath: string): Promise<v
 export function startServer(port: number, log = true): Promise<http.Server> {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
-      const url = new URL(req.url || '/', `http://localhost:${port}`);
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+      const host = req.headers.host;
+      if (!host || ![`localhost:${req.socket.localPort}`, `127.0.0.1:${req.socket.localPort}`].includes(host) ||
+          (req.headers.origin && req.headers.origin !== `http://${host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
+        json(res, 403, { error: 'local-only' }); return;
+      }
+      let url: URL;
+      try { url = new URL(req.url || '/', `http://${host}`); }
+      catch { json(res, 400, { error: 'bad-url' }); return; }
       if (url.pathname.startsWith('/api/')) {
         void handleApi(req, res, url).then((handled) => {
           if (!handled) json(res, 404, { error: 'not found' });
-        });
+        }).catch(() => { if (!res.headersSent) json(res, 500, { error: 'operation-failed' }); else res.end(); });
         return;
       }
-      void serveStatic(res, url.pathname);
+      void serveStatic(res, url.pathname).catch(() => { if (!res.headersSent) json(res, 400, { error: 'bad-path' }); else res.end(); });
     });
     // Progress streams run for as long as a scan takes; Node's default 300s
     // request timeout would otherwise cut a quiet stream mid-scan.

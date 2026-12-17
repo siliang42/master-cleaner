@@ -9,9 +9,9 @@
 
 <p align="center">
   <img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.3-green.svg">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.2.0-green.svg">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555.svg">
-  <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg">
+  <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D18.15-brightgreen.svg">
 </p>
 
 <p align="center">
@@ -22,7 +22,17 @@
 
 Master Cleaner 是一款**本地优先**的磁盘清理工具，面向开发者与 AI 时代的工作流。它同时提供命令行（`mc`）、本地 Web 仪表盘与桌面客户端，共用同一套扫描引擎。清理**默认可还原**：文件被移入安全回收站而非删除，且默认只勾选可安全重建的内容。
 
-## 界面
+## 1.2 工作台与校验压缩
+
+按推荐、需确认、可压缩或已选筛选，也可搜索名称、类别和路径。「只选当前推荐」会以当前可见的推荐项替换整个选择，并切回安全隔离。只有模块标记为默认、低风险、可隔离且无重叠的项目才预选。命令不能放入保险库，不随可恢复模式执行。隔离和移入系统回收站通常不立即释放空间。
+
+选择「只扫描大文件」→「可压缩」→「校验压缩」。仅处理最近一次扫描中的单个本地文件（IMG、ISO、TAR、LOG、CSV、JSONL、SQL），默认生成同目录 `.gz` 并保留原件，**这会额外占用空间**。扫描默认列出最大的 40 项（100 MiB 起）。归档不会跟随快速清理或定时任务执行。
+
+仅 macOS 的 IMG、ISO、TAR 可单独确认替换。程序检查占用和挂载情况、原件身份、完整回读、逐字节一致性、SHA-256 和磁盘分配量；若不能确认、已有同名文件或压缩无收益则不替换。Git 仓库内只替换忽略项。请先退出写入程序，避免并发修改。替换会移除原件，不进入保险库；gzip 保留文件内容，不保证权限、标签、扩展属性或稀疏布局。使用前可用归档实用工具解压到空目录，预留原始逻辑大小的空间。磁盘共享块和后台写入会影响实测余量。
+
+**开发项目复核。** 按项目列出 Git 忽略、至少 24 小时未修改的编译中间文件。仅识别编译清单中的 .NET 输出，以及文件头符合格式的 Java / Rust 中间文件；默认不勾选。macOS 清理前会再次检查文件变化及占用，其他系统仅报告。代码签名克隆可能共享数据块，改为只报告。
+
+## 界面（旧版本参考）
 
 **仪表盘与扫描结果**
 
@@ -86,7 +96,7 @@ npm run build
 node dist/cli.js --help
 ```
 
-要求：**Node.js >= 18**。运行时无第三方 npm 依赖。
+要求：**Node.js >= 18.15**（校验归档使用 `fs.promises.statfs`）。运行时无第三方 npm 依赖。
 
 预编译安装包发布在 [Releases](https://github.com/siliang42/master-cleaner/releases) 页面（macOS `.dmg`/`.zip`、Windows `Setup.exe`）。
 

@@ -13,7 +13,7 @@
 export const LEGAL = {
   productName: 'Master Cleaner',
   packageName: 'master-cleaner',
-  version: '1.1.3',
+  version: '1.2.0',
   copyrightYear: 2026,
   copyrightHolder: 'Johnny',
   contactEmail: 'obanie@qq.com',

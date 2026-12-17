@@ -3,6 +3,7 @@ import fsp from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { ALL_MODULES } from '../modules';
+import { buildStillIdle } from '../modules/compiler';
 import { Safety } from './safety';
 import { Vault, newRunId } from './vault';
 import { sendToTrash } from './trash';
@@ -73,7 +74,7 @@ function sanitize(result: ModuleResult, opts: ScanOptions): ModuleResult {
   let items = result.items;
   if (!opts.includeInfo) items = items.filter((i) => i.strategy !== 'info');
   items = items.map((i) => {
-    if (i.risk === 'expert' && !opts.includeExpert) return { ...i, defaultSelected: false };
+    if (i.risk !== 'safe' || i.strategy !== 'quarantine') return { ...i, defaultSelected: false };
     return i;
   });
   return { ...result, items };
@@ -119,6 +120,7 @@ export async function runScan(args: ScanArgs = {}): Promise<ScanReport> {
   }
   markDuplicates(results);
   const flat = results.flatMap((r) => r.items);
+  for (const item of flat) if (item.duplicate) item.defaultSelected = false;
   const live = flat.filter((i) => !i.duplicate);
   const reclaimableBytes = live.filter((i) => i.strategy !== 'info').reduce((a, i) => a + (i.bytes || 0), 0);
   const reportOnlyBytes = live.filter((i) => i.strategy === 'info').reduce((a, i) => a + (i.bytes || 0), 0);
@@ -213,7 +215,15 @@ export async function runClean(items: CandidateItem[], args: CleanArgs = {}): Pr
 
   for (const item of items) {
     if (item.strategy === 'info') continue;
+    if (item.meta?.buildRoot && !(await buildStillIdle(item))) {
+      skipped.push({ label: item.label, reason: '编译产物有变化或项目在用，请关闭构建工具后重新扫描' });
+      continue;
+    }
     if (item.strategy === 'exec') {
+      if (mode !== 'delete') {
+        skipped.push({ label: item.label, reason: '该操作不能隔离或还原，需单独确认永久清理' });
+        continue;
+      }
       if (dryRun) {
         record.items.push({ id: item.id, label: item.label, bytes: 0, paths: [], strategy: 'exec' });
         continue;
@@ -261,7 +271,7 @@ export async function runClean(items: CandidateItem[], args: CleanArgs = {}): Pr
       continue;
     }
 
-    const effective: CleanMode = mode === 'quarantine' ? item.strategy === 'delete' ? 'delete' : mode : mode;
+    const effective: CleanMode = mode;
     let moved = 0;
     let bytes = 0;
 

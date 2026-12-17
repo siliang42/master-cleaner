@@ -116,6 +116,11 @@ function renderCategories(modules) {
     li.onclick = () => { state.filter = cat; renderCategories(modules); render(); };
     ul.appendChild(li);
   }
+  for (const entry of ul.children) {
+    entry.setAttribute('role', 'button'); entry.tabIndex = 0;
+    entry.setAttribute('aria-pressed', String(entry.classList.contains('active')));
+    entry.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); entry.click(); } };
+  }
 }
 
 /* ---------------- disk bar (Lemon-style) ---------------- */
@@ -185,6 +190,10 @@ function setScanning(on) {
 function runScan() {
   if (state.scanning) return;
   state.scanning = true;
+  state.selected.clear();
+  state.report = null;
+  resetTools();
+  updateActionbar();
   setScanning(true);
   const panel = $('#scan-panel');
   const steps = $('#scan-steps');
@@ -202,6 +211,7 @@ function runScan() {
   if (state.expert) params.set('expert', '1');
   if (state.scanModules) params.set('modules', state.scanModules);
   else if (state.filter) params.set('modules', state.filter);
+  state.scanModules = null;
   const es = new EventSource('/api/scan/stream?' + params.toString());
   const stop = () => { clearInterval(runScan._timer); panel.hidden = true; state.scanning = false; setScanning(false); };
   const addStep = (text) => {
@@ -228,7 +238,7 @@ function runScan() {
     state.report = JSON.parse(e.data);
     state.filter = null;
     state.selected = new Set();
-    for (const m of state.report.modules) for (const it of m.items) if (it.defaultSelected && it.strategy !== 'info') state.selected.add(it.id);
+    for (const m of state.report.modules) for (const it of m.items) if (recommend(it)) state.selected.add(it.id);
     refreshState().catch(() => {});
     render();
   });
@@ -261,7 +271,7 @@ async function restoreReport() {
     state.report = r.report;
     state.filter = null;
     state.selected = new Set();
-    for (const m of state.report.modules) for (const it of m.items) if (it.defaultSelected && it.strategy !== 'info') state.selected.add(it.id);
+    for (const m of state.report.modules) for (const it of m.items) if (recommend(it)) state.selected.add(it.id);
     render();
   } catch (e) { /* first run, no report yet */ }
 }
@@ -292,7 +302,8 @@ function render() {
   const results = $('#results');
   results.innerHTML = '';
   state.itemEls = new Map();
-  const shown = state.report.modules.filter((m) => m.items.length && (!state.filter || m.category === state.filter));
+  const shown = applyLens(state.report.modules);
+  updateTools(shown, live);
   if (!shown.length) {
     results.innerHTML = `<div class="empty"><h2>${esc(T('empty.noItems.title'))}</h2><p>${esc(T('empty.noItems.body'))}</p></div>`;
   }
@@ -408,6 +419,7 @@ function renderExpertUI() {
 
 function setExpert(enabled) {
   state.expert = !!enabled;
+  if (!enabled) state.selected = new Set(selItems().filter(i => i.risk !== 'expert').map(i => i.id));
   const cb = $('#opt-expert');
   if (cb) cb.checked = state.expert;
   if (state.report) render();
@@ -486,7 +498,10 @@ function renderModule(mod, container) {
     n.innerHTML = mod.notes.map((t) => `<div>· ${esc(L(t))}</div>`).join('');
     body.appendChild(n);
   }
-  $('.module-head', el).onclick = () => el.classList.toggle('collapsed');
+  const head = $('.module-head', el);
+  head.tabIndex = 0; head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', 'true');
+  head.onclick = () => head.setAttribute('aria-expanded', String(!el.classList.toggle('collapsed')));
+  head.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); head.click(); } };
   container.appendChild(el);
   return el;
 }
@@ -508,10 +523,12 @@ function renderItem(it) {
       ${hasDetail ? `<button class="detail-toggle">${esc(T('detail.show'))}</button><div class="meta">${esc(L(it.detail || it.path || ''))}</div>` : ''}
     </div>
     <div class="size">${it.bytes ? fmt(it.bytes) : ''}</div>`;
+  attachAdvice(row, it);
   const cb = $('.check', row);
+  cb.setAttribute('aria-label', L(it.label));
   cb.onchange = () => {
     if (cb.checked) state.selected.add(it.id); else state.selected.delete(it.id);
-    updateActionbar();
+    if (lens === 'selected') render(); else updateActionbar();
   };
   row.dataset.itemId = it.id;
   if (state.itemEls) state.itemEls.set(it.id, row);
@@ -527,9 +544,11 @@ function updateActionbar() {
   const selBytes = items.filter((i) => state.selected.has(i.id)).reduce((a, i) => a + i.bytes, 0);
   $('#sel-count').textContent = T('sel.count', { n: state.selected.size });
   $('#sel-size').textContent = fmt(selBytes);
+  if (state.report) updateMatchCount();
+  showMode();
   const selTile = $('#stat-selected');
   if (selTile) selTile.textContent = fmt(selBytes);
-  $('#actionbar').hidden = !state.report || state.selected.size === 0;
+  $('#actionbar').hidden = state.view !== 'scan' || !state.report || state.selected.size === 0;
   syncCleanAction();
   renderSelection();
 }
@@ -612,6 +631,7 @@ function syncCheckboxes() {
 
 function deselectById(id) {
   state.selected.delete(id);
+  if (lens === 'selected') { render(); return; }
   const el = state.itemEls && state.itemEls.get(id);
   const cb = el && $('.check', el);
   if (cb) cb.checked = false;
@@ -620,6 +640,7 @@ function deselectById(id) {
 
 function clearSelection() {
   state.selected = new Set();
+  if (lens === 'selected') { render(); return; }
   syncCheckboxes();
   updateActionbar();
 }
@@ -632,7 +653,8 @@ function enableExpert() {
 
 function locateItem(id) {
   let el = state.itemEls && state.itemEls.get(id);
-  if (!el && state.filter) {
+  if (!el && (state.filter || lens !== 'all' || $('#find-item').value)) {
+    resetTools();
     state.filter = null;
     if (state.modules && state.modules.length) renderCategories(state.modules);
     render();
@@ -660,7 +682,7 @@ function finishCleanConfirm(confirmed) {
 function requestPermanentConfirmation(count, bytes, risky) {
   const modal = $('#clean-confirm-modal');
   const copy = $('#clean-confirm-copy');
-  if (!modal || !copy) return Promise.resolve(true);
+  if (!modal || !copy) return Promise.resolve(false);
   if (state.confirmResolve) state.confirmResolve(false);
   copy.textContent = T('clean.confirm.body', { n: count, bytes: fmt(bytes), risky });
   modal.hidden = false;
@@ -670,7 +692,12 @@ function requestPermanentConfirmation(count, bytes, risky) {
 
 async function doClean() {
   const ids = Array.from(state.selected);
-  if (!ids.length) return;
+  const scan = state.report?.finishedAt;
+  if (!ids.length || state.scanning) return;
+  if (state.mode !== 'delete' && selItems().some(i => i.strategy === 'exec')) {
+    toast(copy('命令无法还原', 'Commands cannot be restored'), copy('请取消勾选命令，或单独确认永久清理。', 'Deselect commands or review them separately in permanent mode.'), true);
+    return;
+  }
   if (state.mode === 'delete') {
     const items = selItems();
     const bytes = items.reduce((sum, item) => sum + (item.bytes || 0), 0);
@@ -685,7 +712,7 @@ async function doClean() {
   $$('.seg[data-mode]').forEach((s) => (s.disabled = true));
   const scanBtn = $('#btn-scan'); if (scanBtn) scanBtn.disabled = true;
   try {
-    const res = await api('/api/clean', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, mode: state.mode }) });
+    const res = await api('/api/clean', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, mode: state.mode, scan, confirm: state.mode === 'delete' ? 'delete-selected' : undefined }) });
     toast(T('toast.cleanDone'), T('clean.done.body', { bytes: res.recordHuman.bytes, n: res.record.removed, vaultNote: state.mode === 'quarantine' ? T('clean.vaultNote') : '' }));
     if (res.skipped && res.skipped.length) toast(T('toast.skipped'), T('clean.skipped.body', { n: res.skipped.length }), false);
     state.selected = new Set();
@@ -717,7 +744,7 @@ function renderSchedules() {
     row.innerHTML = `
       <div class="grow">
         <div class="name">${esc(s.name)}</div>
-        <div class="muted small">cron ${esc(s.cron)} · ${esc(s.description || '')} · ${esc(T('sched.modules'))} ${s.moduleIds.join(', ')} · ${esc(s.mode)}</div>
+        <div class="muted small">cron ${esc(s.cron)} · ${esc(s.description || '')} · ${esc(T('sched.modules'))} ${esc(s.moduleIds.join(', '))} · ${esc(s.mode)}</div>
         <div class="muted small">${esc(T('sched.next'))} ${next}${s.lastRunAt ? ` · ${esc(T('sched.last'))} ${new Date(s.lastRunAt).toLocaleString()} (${fmt(s.lastResult?.bytes || 0)})` : ''}</div>
       </div>
       <button class="btn btn-ghost" data-act="toggle">${esc(s.enabled ? T('sched.toggle.disable') : T('sched.toggle.enable'))}</button>
@@ -730,8 +757,8 @@ function renderSchedules() {
 
 function renderSchedModuleChips() {
   const box = $('#sched-modules');
-  if (!state.report) return;
-  const mods = state.report.modules.filter((m) => m.supported);
+  const mods = state.modules.filter(m => m.supported);
+  if (!mods.length) return;
   box.innerHTML = '';
   for (const m of mods) {
     const on = ['ai-residue', 'dev-caches', 'system-junk'].includes(m.id);
@@ -740,7 +767,8 @@ function renderSchedModuleChips() {
     c.className = 'chip' + (on ? ' on' : '');
     c.textContent = L(m.title);
     c.dataset.id = m.id;
-    c.onclick = () => c.classList.toggle('on');
+    c.setAttribute('aria-pressed', String(on));
+    c.onclick = () => c.setAttribute('aria-pressed', String(c.classList.toggle('on')));
     box.appendChild(c);
   }
 }
@@ -866,6 +894,7 @@ window.openSettings = openSettings;
 /* ---------------- wiring ---------------- */
 function setView(v) {
   state.view = v;
+  $$('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.view === v)));
   $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === v));
   $$('.view').forEach((el) => (el.hidden = el.id !== 'view-' + v));
   $('#actionbar').hidden = v !== 'scan' || !state.report || state.selected.size === 0;
@@ -874,7 +903,8 @@ function setView(v) {
 }
 
 function init() {
-  $('#btn-scan').onclick = runScan;
+  initWorkspace();
+  $('#btn-scan').onclick = () => { setView('scan'); runScan(); };
   $('#btn-clean').onclick = doClean;
   const expertBtn = $('#btn-expert');
   if (expertBtn) expertBtn.onclick = openExpertDrawer;
@@ -941,6 +971,11 @@ function init() {
     const preset = $('#sched-preset').value;
     const cron = preset === 'custom' ? $('#sched-cron').value.trim() : preset;
     const moduleIds = $$('#sched-modules .chip.on').map((c) => c.dataset.id);
+    if (!moduleIds.length) {
+      toast(copy('请至少选择一个模块', 'Select at least one module'), copy('没有创建定时任务。', 'No schedule was created.'), true);
+      return;
+    }
+    if ($('#sched-mode').value === 'delete' && !window.confirm(copy('按此计划永久删除所选模块的默认项？操作不可撤销。', 'Permanently delete defaults in these modules on schedule? This cannot be undone.'))) return;
     try {
       await api('/api/schedules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#sched-name').value, cron, moduleIds, mode: $('#sched-mode').value }) });
       toast(T('toast.schedCreated'), cron);
@@ -950,6 +985,7 @@ function init() {
     }
   };
   $('#btn-purge').onclick = async () => {
+    if (!window.confirm(copy('永久清除隔离超过 30 天的文件？无法还原。', 'Permanently purge vault entries older than 30 days? This cannot be undone.'))) return;
     const res = await api('/api/vault/purge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ olderThan: 30 }) });
     if (res.count) toast(T('toast.vaultPurged'), T('purged.body', { n: res.count, bytes: res.bytesHuman }));
     else toast(T('toast.vaultPurgeNone'), T('purged.none', { days: 30 }));
@@ -972,7 +1008,7 @@ function init() {
   const diskModalEl = $('#disk-modal');
   if (diskModalEl) diskModalEl.addEventListener('click', (e) => { if (e.target.id === 'disk-modal') closeDiskModal(); });
   const viewLargeBtn = $('#disk-view-large');
-  if (viewLargeBtn) viewLargeBtn.onclick = () => { closeDiskModal(); state.filter = 'largefiles'; refreshState().catch(() => {}); };
+  if (viewLargeBtn) viewLargeBtn.onclick = () => { closeDiskModal(); setView('scan'); $('#scan-images').click(); };
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDiskModal(); });
   const settingsBtn = $('#btn-settings');
   if (settingsBtn) settingsBtn.onclick = openSettings;

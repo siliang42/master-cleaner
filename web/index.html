@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Master Cleaner</title>
 <link rel="stylesheet" href="/styles.css" />
+<link rel="stylesheet" href="/workspace.css" />
 <link rel="icon" type="image/png" href="/favicon.png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <script src="/i18n.js"></script>
@@ -71,8 +72,18 @@
 
   <main id="main">
     <section id="view-scan" class="view">
+      <div class="work-heading">
+        <div><h1 id="work-title"></h1><p id="work-sub"></p></div>
+        <button id="scan-images" class="btn" type="button"></button>
+      </div>
       <div id="sysmon" class="sysmon" hidden></div>
       <div class="stats" id="stats"></div>
+      <div id="tools" hidden>
+        <nav id="lenses"></nav>
+        <input type="search" id="find-item" autocomplete="off" />
+        <div class="pickers"><button id="pick-safe" class="btn"></button><button id="pick-none" class="linkish"></button></div>
+        <div id="match-count" role="status"></div>
+      </div>
       <div id="selection" class="selection" hidden></div>
       <div class="result-bar" id="result-bar" hidden>
         <span class="rb-label muted small" data-i18n="sort.label">排序</span>
@@ -277,6 +288,14 @@
   </div>
 </div>
 
+<dialog id="archive-panel" aria-labelledby="archive-title">
+  <h2 id="archive-title"></h2><p class="file-choice" id="archive-name"></p>
+  <div id="archive-info"></div>
+  <label id="replace-option"><input type="checkbox" id="replace-file"/><span></span></label>
+  <p id="archive-status" role="status"></p>
+  <div class="dialog-tools"><button id="dismiss-archive" class="btn"></button><button id="confirm-archive" class="btn btn-primary"></button></div>
+</dialog>
+<script src="/workspace.js"></script>
 <script src="/app.js"></script>
 <script src="/monitor.js"></script>
 </body>

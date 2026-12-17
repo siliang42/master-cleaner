@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import { archiveInfo } from '../core/archive';
 import { mkItem } from './helpers';
 import { collectFiles, hashFile, formatBytes, humanAge } from '../core/util';
 import type { CleanerModule, Ctx, ModuleResult, CandidateItem } from '../core/types';
@@ -56,23 +57,24 @@ async function scanLarge(ctx: Ctx): Promise<ModuleResult> {
   }
   all.sort((a, b) => b.size - a.size);
   for (const f of all.slice(0, MAX_LARGE_ITEMS)) {
+    const archive = archiveInfo(f.path);
     items.push(
       mkItem({
         module: 'large-files',
         category: '大文件',
-        label: `${formatBytes(f.size)}  ${path.basename(f.path)}`,
+        label: path.basename(f.path),
         detail: `${f.path}\n修改于 ${humanAge(f.mtimeMs)}`,
         path: f.path,
         kind: 'file',
-        bytes: f.size,
+        bytes: archive.allocated ?? f.size,
         risk: 'caution',
         defaultSelected: false,
         strategy: 'trash',
-        meta: { mtimeMs: f.mtimeMs },
+        meta: { mtimeMs: f.mtimeMs, logicalSize: f.size, ...archive },
       }),
     );
   }
-  notes.push(`扫描用户内容目录（${roots.map((r) => path.basename(r)).join('、')}），列出最大的 ${MAX_LARGE_ITEMS} 个（阈值 ≥ ${formatBytes(ctx.opts.minLargeBytes)}），清理方式为移入系统回收站，可恢复。`);
+  notes.push(`扫描用户内容目录（${roots.map((r) => path.basename(r)).join('、')}），列出最大的 ${MAX_LARGE_ITEMS} 个（阈值 ≥ ${formatBytes(ctx.opts.minLargeBytes)}）。`);
   return { module: 'large-files', title: '大文件', description: '找出占用最多的单个文件（视频、镜像、安装包等）。', category: 'largefiles', risk: 'caution', supported: true, items, notes, errors };
 }
 
